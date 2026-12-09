@@ -283,7 +283,7 @@ body.gf-panel-open #app{ visibility:hidden; }
     <div class="top-bar-left">
       <span class="logo">🐄 GF</span>
       <span class="role-badge" id="role-badge">SALES</span>
-      <span style="font-size:9px;color:var(--muted);margin-left:4px;cursor:pointer;text-decoration:underline dotted;" id="build-stamp" onclick="checkForAppUpdate(false)" title="Updates itself automatically — tap to check now">v233</span>
+      <span style="font-size:9px;color:var(--muted);margin-left:4px;cursor:pointer;text-decoration:underline dotted;" id="build-stamp" onclick="checkForAppUpdate(false)" title="Updates itself automatically — tap to check now">v235</span>
     </div>
     <div style="display:flex;align-items:center;gap:8px;">
       <!-- v196: this used to be a single button showing the language you would
@@ -773,8 +773,8 @@ body.gf-panel-open #app{ visibility:hidden; }
     </div>
 
     <div class="setup-card owner-only">
-      <div class="section-label" style="margin-top:0;">🧾 Product GST Master</div>
-      <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">Set HSN code and GST rate for each product. Used in GST Report for your CA. Saved once, applies on every device. Since 22 Sep 2025: paneer 0%, ghee 5%, packed curd / lassi / buttermilk 5%.</div>
+      <div class="section-label" style="margin-top:0;">🧾 Product GST Master &amp; standard rates</div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">Set HSN code, GST rate and the standard selling rate for each product (the rate used when a client has no rate of their own). Used in GST Report for your CA. Saved once, applies on every device. Since 22 Sep 2025: paneer 0%, ghee 5%, packed curd / lassi / buttermilk 5%.</div>
       <div id="gst-master-list"></div>
       <button class="btn btn-success" style="margin-top:10px;" onclick="saveGSTMaster()">💾 Save GST Master</button>
     </div>
@@ -1624,6 +1624,7 @@ const PRODUCTS = [
   {id:'stk',    name:'Std Khoya',     unit:'kg',   stdRate:234, emoji:'🍫', hsn:'0406', gstRate:0},
   {id:'shri',   name:'Shrikhand',     unit:'kg',   stdRate:190, emoji:'🍮', altUnit:'5kg bag', altRate:950, hsn:'0406', gstRate:5},
   {id:'amra',   name:'Amrakhand',     unit:'kg',   stdRate:190, emoji:'🥭', altUnit:'5kg bag', altRate:950, hsn:'0406', gstRate:5},
+  {id:'chakka', name:'Chakka',        unit:'kg',   stdRate:150, emoji:'🍶', hsn:'0403', gstRate:0},   // v235: hung curd — sold as is, or made into shrikhand
   {id:'ch',     name:'Chaas 1 Litre', unit:'btl',  stdRate:28,  emoji:'🧉', hsn:'2202', gstRate:5},
   {id:'ch500',  name:'Chaas 500ml',   unit:'btl',  stdRate:30,  emoji:'🍶', hsn:'2202', gstRate:5},
   {id:'sl',     name:'Sweet Lassi',   unit:'cup',  stdRate:23,  emoji:'🥤', hsn:'2202', gstRate:5},
@@ -3267,6 +3268,7 @@ function loadProductGSTData() {
       if(saved[p.id]) {
         if(saved[p.id].hsn !== undefined)     p.hsn     = saved[p.id].hsn;
         if(saved[p.id].gstRate !== undefined) p.gstRate = saved[p.id].gstRate;
+        if(parseFloat(saved[p.id].stdRate) > 0) p.stdRate = parseFloat(saved[p.id].stdRate);   // v235
       }
     });
     /* v225: a phone that once saved the GST Master stored ghee at the old 12%,
@@ -3289,6 +3291,8 @@ function applySharedProductGST(m){
     if(e.hsn!==undefined && String(e.hsn)!==String(p.hsn||'')){ p.hsn=String(e.hsn); changed=true; }
     const r=parseFloat(e.gstRate);
     if(isFinite(r) && r>=0 && r<=28 && r!==parseFloat(p.gstRate)){ p.gstRate=r; changed=true; }
+    const sr=parseFloat(e.stdRate);                                    // v235: shared standard rate
+    if(isFinite(sr) && sr>0 && sr<100000 && sr!==parseFloat(p.stdRate)){ p.stdRate=sr; changed=true; }
   });
   if(changed){ try{ saveProductGSTData(); }catch(x){} }
   return changed;
@@ -3296,7 +3300,7 @@ function applySharedProductGST(m){
 
 function saveProductGSTData() {
   const data = {};
-  PRODUCTS.forEach(p => { data[p.id] = {hsn: p.hsn, gstRate: p.gstRate}; });
+  PRODUCTS.forEach(p => { data[p.id] = {hsn: p.hsn, gstRate: p.gstRate, stdRate: p.stdRate}; });
   localStorage.setItem(LS_PRODUCT_GST, JSON.stringify(data));
 }
 let _pinRole = null;
@@ -8091,18 +8095,22 @@ function renderGSTMaster() {
   const el = document.getElementById('gst-master-list');
   if(!el) return;
   el.innerHTML = `
-    <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:6px;margin-bottom:6px;">
+    <div style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:6px;margin-bottom:6px;">
       <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;">Product</div>
       <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;">HSN Code</div>
       <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;">GST %</div>
+      <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;">Std rate ₹</div>
     </div>` +
     PRODUCTS.map(p => `
-    <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:6px;align-items:center;margin-bottom:6px;">
-      <div style="font-size:13px;font-weight:500;">${p.emoji} ${p.name}</div>
+    <div style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:6px;align-items:center;margin-bottom:6px;">
+      <div style="font-size:13px;font-weight:500;">${p.emoji} ${p.name}<div style="font-size:10px;color:var(--muted);font-weight:400;">per ${p.unit}</div></div>
       <input id="gst-hsn-${p.id}" value="${p.hsn||''}"
         style="background:var(--cream);border:1.5px solid var(--border);border-radius:6px;padding:5px 8px;font-size:13px;width:100%;"
         placeholder="e.g. 0406">
       <input id="gst-rate-${p.id}" type="number" min="0" max="28" step="0.1" value="${p.gstRate??0}"
+        style="background:var(--cream);border:1.5px solid var(--border);border-radius:6px;padding:5px 8px;font-size:13px;width:100%;"
+        placeholder="0">
+      <input id="gst-std-${p.id}" type="number" min="0" step="0.5" value="${p.stdRate??0}"
         style="background:var(--cream);border:1.5px solid var(--border);border-radius:6px;padding:5px 8px;font-size:13px;width:100%;"
         placeholder="0">
     </div>`).join('');
@@ -8112,17 +8120,19 @@ function saveGSTMaster() {
   PRODUCTS.forEach(p => {
     const hsnEl  = document.getElementById('gst-hsn-'+p.id);
     const rateEl = document.getElementById('gst-rate-'+p.id);
+    const stdEl  = document.getElementById('gst-std-'+p.id);
     if(hsnEl)  p.hsn     = hsnEl.value.trim();
     if(rateEl) p.gstRate = parseFloat(rateEl.value)||0;
+    if(stdEl){ const _v=parseFloat(stdEl.value); if(isFinite(_v) && _v>0) p.stdRate=_v; }   // v235: standard rate is editable
   });
   saveProductGSTData();
   /* v225: the GST Master used to live only on the phone it was edited on.
      The owner's save now goes to Firebase config/app and reaches every device. */
   if(STATE.role==='owner' && typeof fsCanWrite==='function' && fsCanWrite()){
-    const data={}; PRODUCTS.forEach(p=>{ data[p.id]={hsn:String(p.hsn||''), gstRate:parseFloat(p.gstRate)||0}; });
+    const data={}; PRODUCTS.forEach(p=>{ data[p.id]={hsn:String(p.hsn||''), gstRate:parseFloat(p.gstRate)||0, stdRate:parseFloat(p.stdRate)||0}; });
     FS.db.collection('config').doc('app').set({productGst:data,
         productGstUpdatedAt:new Date().toISOString(), productGstUpdatedBy:(FS.user&&FS.user.email)||''},{merge:true})
-      .then(()=>showToast('✓ GST Master saved — applies on every device'))
+      .then(()=>showToast('✓ GST Master & standard rates saved — applies on every device'))
       .catch(e=>showToast('⚠ Saved on this phone only — Firebase refused: '+(e&&e.message||e)));
   } else {
     showToast('✓ GST Master saved on this phone (sign in to Firebase as owner to share it)');
@@ -14914,12 +14924,13 @@ const LS_PAD='gf_order_pad_v1', LS_WA_NAMES='gf_wa_names', LS_WA_FMT='gf_wa_fmt'
 const LASSI_CASE=24;            // 1 case = 24 cups (same rule as the Khatabook import)
 const WA_SHORT_PROD={'Med Fat Paneer':'paneer','Med Fat Paneer Ladi':'paneer','Malai Paneer':'malai paneer',
   'Low Fat Paneer':'LF paneer','Low Fat Paneer Ladi':'LF paneer','Lite Curd':'curd','Ghee':'ghee','Cream':'cream',
-  'CM Khoya':'cm khawa','Std Khoya':'std khawa','Shrikhand':'shrikhand','Amrakhand':'amrakhand',
+  'CM Khoya':'cm khawa','Std Khoya':'std khawa','Shrikhand':'shrikhand','Amrakhand':'amrakhand','Chakka':'chakka',
   'Chaas 1 Litre':'chaas 1L','Chaas 500ml':'chaas 500ml','Sweet Lassi':'SL','Mango Lassi':'ML','Mixed Lassi':'mix lassi'};
 
 /* ── short names ─────────────────────────────────────────────────── */
-function waNamesGet(){ try{ return JSON.parse(localStorage.getItem(LS_WA_NAMES)||'{}')||{}; }catch(e){ return {}; } }
-function waNamesPutLocal(m){ try{ localStorage.setItem(LS_WA_NAMES, JSON.stringify(m||{})); }catch(e){} }
+let _waNamesCache=null;   /* v234: read once — matching a pad looks names up thousands of times */
+function waNamesGet(){ if(_waNamesCache) return Object.assign({},_waNamesCache); try{ _waNamesCache=JSON.parse(localStorage.getItem(LS_WA_NAMES)||'{}')||{}; }catch(e){ _waNamesCache={}; } return Object.assign({},_waNamesCache); }
+function waNamesPutLocal(m){ _waNamesCache=Object.assign({},m||{}); try{ localStorage.setItem(LS_WA_NAMES, JSON.stringify(m||{})); }catch(e){} }
 function padMergeShared(shared){             // called by the config listener
   if(!shared || typeof shared!=='object') return;
   const m=waNamesGet(); let ch=false;
@@ -14942,18 +14953,23 @@ async function waNameSet(custId, shortName){
   return false;   // kept on this phone
 }
 function _titleCase(s){ return String(s||'').replace(/\S+/g,function(w){ return w.length>3&&w===w.toUpperCase()? w.charAt(0)+w.slice(1).toLowerCase() : w.charAt(0).toUpperCase()+w.slice(1); }); }
+const _waAutoMemo={};
 function waAutoShort(c){
+  const mk=String((c&&c.name)||'')+'|'+String((c&&c.area)||''); if(_waAutoMemo[mk]!==undefined) return _waAutoMemo[mk];
+  return (_waAutoMemo[mk]=_waAutoShort0(c));
+}
+function _waAutoShort0(c){
   let n=String((c&&c.name)||'').replace(/\(.*?\)/g,' ');
   n=n.replace(/\b(pure\s*veg|family\s*restaurant|restaurant\s*(and|&)\s*bar|(and|&)\s*bar|bar\s*(and|&)\s*restaurant|restro|pvt\.?|private|limited|ltd\.?|llp)\b/ig,' ');
-  n=n.replace(/[-,|]+\s*$/,'').replace(/\s+/g,' ').trim();
+  n=n.replace(/\s*[,|]\s*/g,' ').replace(/[-]+\s*$/,'').replace(/\s+/g,' ').trim();   // v234: "Ashoka Pure Veg, jejuri" -> "Ashoka Jejuri"
   const area=String((c&&c.area)||'').trim();
   if(area && n.toLowerCase().indexOf(area.toLowerCase())<0) n+=' '+area;
   return _titleCase(n);
 }
 function waShortName(c){
   if(!c) return '';
-  const m=waNamesGet();
-  return (c.id && m[c.id]) ? m[c.id] : waAutoShort(c);
+  if(!_waNamesCache) waNamesGet();
+  return (c.id && _waNamesCache[c.id]) ? _waNamesCache[c.id] : waAutoShort(c);
 }
 function waCustForOrder(o){
   return (STATE.customers||[]).find(function(c){ return c.id===o.customerId; })
@@ -15161,6 +15177,7 @@ function padItem(line){
   else if(has(/\blow ?fat\b|\blf\b|\blfp\b/)) pid= ladi?'lpl':'lp';
   else if(has(/pa+ne+r|panir/)) pid= ladi?'pl':'paneer';
   else if(ladi && !rest) pid='pl';
+  else if(has(/cha+k+a|chakk?a|chaka/)) pid='chakka';   // v235
   else if(has(/curd|dahi|dahee|dahy/)) pid='lc';
   else if(has(/\bgh[e]+\b|\bghi\b/)) { pid='ghee'; if(unit && unit!=='no') check='Ghee is counted per unit in the app — check the quantity'; }
   else if(has(/kh?[ao]+wa|kho+ya|khova|mawa/)) { if(has(/\bcm\b/)) pid='cmk'; else if(has(/\bstd\b|standard/)) pid='stk'; else { pid='stk'; check='CM or Std khawa?'; } }
@@ -15186,22 +15203,70 @@ function padItem(line){
 /* client matching: her words vs the client's short name, name and area */
 const PAD_STOP={hotel:1,hotels:1,restaurant:1,the:1,and:1,pure:1,veg:1,family:1,bar:1,cafe:1,dhaba:1,shri:1,sri:1,shree:1,new:1};
 function _padToks(s){ return padNorm(s).split(' ').filter(function(w){ return w && !PAD_STOP[w]; }); }
-function _padTokEq(a,b){ if(a===b) return true; if(a.length>=4&&b.length>=4){ const n=Math.min(a.length,b.length,6); return a.slice(0,n)===b.slice(0,n); } return false; }
+/* v234: spelling slips count. "Kudale" vs the saved "Kaudle" (same letters), or one
+   letter off, still matches — so Megha's way of writing a name finds the client. */
+function _padOsa(a,b){ const m=a.length,n=b.length; const d=[]; for(let i=0;i<=m;i++){ d.push(new Array(n+1).fill(0)); d[i][0]=i; } for(let j=0;j<=n;j++) d[0][j]=j;
+  for(let i=1;i<=m;i++) for(let j=1;j<=n;j++){ const c=a[i-1]===b[j-1]?0:1;
+    d[i][j]=Math.min(d[i-1][j]+1,d[i][j-1]+1,d[i-1][j-1]+c);
+    if(i>1&&j>1&&a[i-1]===b[j-2]&&a[i-2]===b[j-1]) d[i][j]=Math.min(d[i][j],d[i-2][j-2]+1); }
+  return d[m][n]; }
+const _padSimMemo=new Map();
+function _padSim(a,b){
+  if(a===b) return 1;
+  if(a.length<4||b.length<4) return 0;
+  const key=a+'|'+b; const got=_padSimMemo.get(key); if(got!==undefined) return got;
+  const v=_padSim0(a,b); if(_padSimMemo.size>200000) _padSimMemo.clear(); _padSimMemo.set(key,v); return v;
+}
+function _padSim0(a,b){
+  const mx=Math.max(a.length,b.length);
+  if(Math.abs(a.length-b.length)>mx*0.4) return 0;
+  const n=Math.min(a.length,b.length,6); if(n>=5 && a.slice(0,n)===b.slice(0,n)) return 1;
+  if(a.split('').sort().join('')===b.split('').sort().join('')) return 0.9;   // Kudale / Kaudle
+  const sim=1-_padOsa(a,b)/Math.max(a.length,b.length);
+  return sim>=0.6? sim : 0;
+}
+function _padTokEq(a,b){ return _padSim(a,b)>=0.99; }
+function padActiveCusts(){ return (STATE.customers||[]).filter(function(c){ return c && c.id && String(c.name||'').indexOf('⛔')!==0 && !c.deleted; }); }
+/* words that many clients share (Saswad, Jejuri, Hotel…) count for less than a
+   client's own name, so "Radhe Krishna Hotel Saswad" picks Radhe Krishna, not
+   another Krishna in Saswad */
+let _padDF=null, _padDFn=-1;
+function _padWeight(w){
+  const list=padActiveCusts();
+  if(!_padDF || _padDFn!==list.length){ _padDF={}; _padDFn=list.length;
+    list.forEach(function(c){ const seen={}; _padToks(c.name+' '+(c.area||'')).forEach(function(x){ if(!seen[x]){ seen[x]=1; _padDF[x]=(_padDF[x]||0)+1; } }); }); }
+  return Math.log((list.length+1)/((_padDF[w]||0)+1))+0.5;
+}
+const _padKeyMemo={};
+function _padKeys(c){ const sig=c.name+'|'+(c.area||'')+'|'+waShortName(c); const m=_padKeyMemo[c.id];
+  if(m && m.sig===sig) return m.k; const k=_padToks(waShortName(c)+' '+c.name+' '+(c.area||'')); _padKeyMemo[c.id]={sig:sig,k:k}; return k; }
 function padScore(text, c){
   const wa=padNorm(waShortName(c));
   if(wa && wa===padNorm(text)) return 1;
   const t=_padToks(text); if(!t.length) return 0;
-  const k=_padToks(waShortName(c)+' '+c.name+' '+(c.area||''));
-  let hit=0; t.forEach(function(w){ if(k.some(function(x){ return _padTokEq(w,x); })) hit++; });
-  return hit/t.length;
+  const k=_padKeys(c);
+  let hit=0, tot=0; t.forEach(function(w){ const wt=_padWeight(w); tot+=wt; let best=0; k.forEach(function(x){ const s=_padSim(w,x); if(s>best) best=s; });
+    if(best<0.85 && w.length>=8){   /* two words written as one: "Dattafarsan" = Datta + Farsan */
+      k.forEach(function(x){ if(x.length>=4 && w.indexOf(x)===0){ const rest=w.slice(x.length);
+        if(rest.length>=4 && k.some(function(y){ return y!==x && (y===rest || _padSim(rest,y)>=0.85); })) best=Math.max(best,0.95); } }); }
+    hit+=best*wt; });
+  return tot? hit/tot : 0;
+}
+function padRank(text, limit){
+  return padActiveCusts().map(function(c){ return {c:c, s:padScore(text,c)}; })
+    .filter(function(x){ return x.s>0.3; }).sort(function(a,b){ return b.s-a.s; }).slice(0, limit||5);
 }
 function padMatchBlock(b){
-  if(!b.custText) return {cust:null, score:0};
-  let best=null, bs=0, second=0;
-  (STATE.customers||[]).forEach(function(c){ if(!c||!c.id) return; const s=padScore(b.custText,c);
-    if(s>bs){ second=bs; bs=s; best=c; } else if(s>second) second=s; });
-  if(bs>=0.99 || (bs>=0.6 && bs-second>=0.2)) return {cust:best, score:bs};
-  return {cust:null, score:bs, guess:best};
+  if(!b.custText) return {cust:null, score:0, cands:[]};
+  const r=padRank(b.custText, 5);
+  /* her words are exactly a client's name or short name: that client */
+  const tn=padNorm(b.custText);
+  const exact=padActiveCusts().filter(function(c){ return padNorm(c.name)===tn || padNorm(waShortName(c))===tn || padNorm(c.name+' '+(c.area||''))===tn; });
+  if(exact.length===1) return {cust:exact[0], score:1, cands:r};
+  const bs=r[0]?r[0].s:0, second=r[1]?r[1].s:0;
+  if(r[0] && bs>=0.6 && bs-second>=0.2) return {cust:r[0].c, score:bs, cands:r};
+  if(r[0] && bs>=0.99 && bs-second>=0.05) return {cust:r[0].c, score:bs, cands:r};
+  return {cust:null, score:bs, guess:r[0]?r[0].c:null, cands:r};
 }
 
 /* ── review & save ───────────────────────────────────────────────── */
@@ -15219,16 +15284,14 @@ function padReview(){
     const cust=m.cust;
     const existing = cust ? (STATE.orders||[]).find(function(o){ return o.customerId===cust.id && (o.date||TODAY_KEY)===date && o.status!=='cancelled'; }) : null;
     const allOk = b.items.length>0 && b.items.every(function(i){ return i.status==='ok'; });
-    return {b:b, key:key, cust:cust, guess:m.guess||null, savedId:savedId, existing:existing,
+    return {b:b, key:key, cust:cust, guess:m.guess||null, cands:(m.cands||[]).map(function(x){ return x.c; }), savedId:savedId, existing:existing,
             tick: !savedId && !existing && allOk && !!cust};
   });
   padRenderReview(date);
 }
 function padRenderReview(date){
   const d=new Date(date+'T00:00:00').toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short'});
-  const opts=(STATE.customers||[]).slice().sort(function(a,b){ return String(a.name).localeCompare(String(b.name)); })
-    .map(function(c){ return '<option value="'+_padEsc(c.name+(c.area?' — '+c.area:''))+'"></option>'; }).join('');
-  const h=['<datalist id="pad-cust-list">'+opts+'</datalist>',
+  const h=[
     '<div style="font-size:12px;color:var(--muted);margin-bottom:10px;">Orders for <b>'+d+'</b>. Check each one; ticked orders are saved with the client\'s usual rates.</div>'];
   PAD_REVIEW.forEach(function(r,i){
     const allOk=r.b.items.length>0 && r.b.items.every(function(x){ return x.status==='ok'; });
@@ -15237,13 +15300,20 @@ function padRenderReview(date){
     else if(r.existing) flag='<div style="color:#E65100;font-size:11px;font-weight:700;">⚠ This client already has an order for this date (₹'+Math.round(r.existing.total||0).toLocaleString('en-IN')+'). Tick only if this is a second order — to change the first one, edit it in Orders.</div>';
     h.push('<div style="border:1.5px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:10px;background:'+(r.savedId?'#F1F8E9':'var(--surface)')+';">');
     h.push('<label style="display:flex;align-items:center;gap:8px;font-weight:700;font-size:13px;margin-bottom:6px;">'
-      +'<input type="checkbox" id="padr-tick-'+i+'" '+(r.tick?'checked':'')+(allOk?'':' disabled')+' style="width:18px;height:18px;"> '
+      +'<input type="checkbox" id="padr-tick-'+i+'" '+(r.tick?'checked':'')+(allOk&&r.cust?'':' disabled')+' style="width:18px;height:18px;"> '
       +_padEsc(r.b.custText||'(no client name)')+'</label>');
     h.push(flag);
-    h.push('<input type="text" list="pad-cust-list" id="padr-cust-'+i+'" placeholder="Type to choose the client" value="'
-      +_padEsc(r.cust? r.cust.name+(r.cust.area?' — '+r.cust.area:'') : '')+'" onchange="padPickCust('+i+',this.value)" '
-      +'style="width:100%;padding:7px 9px;border:1.5px solid '+(r.cust?'var(--border)':'#E65100')+';border-radius:8px;font-size:12px;margin:4px 0 6px;">');
-    if(!r.cust) h.push('<div style="color:#E65100;font-size:11px;margin-bottom:4px;">Client not found'+(r.guess?' — did you mean <b>'+_padEsc(r.guess.name)+'</b>?':'')+' Choose above.</div>');
+    if(r.cust){
+      h.push('<div style="display:flex;align-items:center;gap:8px;margin:4px 0 6px;font-size:12px;"><span style="flex:1;color:#2E7D32;font-weight:600;">✓ '+_padEsc(r.cust.name+(r.cust.area?' — '+r.cust.area:''))+'</span>'
+        +(r.savedId?'':'<button class="btn btn-secondary btn-sm" style="padding:4px 10px;" onclick="padUnpick('+i+')">Change</button>')+'</div>');
+    } else {
+      h.push('<div style="color:#E65100;font-size:11px;margin:4px 0;">Which client is this? Tap one'+(r.cands&&r.cands.length?'':' — or search')+':</div>');
+      (r.cands||[]).slice(0,4).forEach(function(c){
+        h.push('<button class="btn btn-secondary btn-sm" style="display:block;width:100%;text-align:left;margin:3px 0;padding:7px 10px;" onclick="padPickCustId('+i+',\''+_padEsc(c.id)+'\')">'+_padEsc(c.name+(c.area?' — '+c.area:''))+'</button>');
+      });
+      h.push('<input type="text" id="padr-cust-'+i+'" placeholder="🔍 Search client (any spelling)" oninput="padSearch('+i+',this.value)" autocomplete="off" '
+        +'style="width:100%;padding:7px 9px;border:1.5px solid #E65100;border-radius:8px;font-size:12px;margin:4px 0 2px;"><div id="padr-res-'+i+'"></div>');
+    }
     r.b.items.forEach(function(it){
       const col= it.status==='ok'?'#2E7D32': it.status==='check'?'#E65100':'#C62828';
       const txt= it.status==='bad' ? '✗ '+_padEsc(it.line)+' — '+_padEsc(it.why)
@@ -15261,16 +15331,33 @@ function padRenderReview(date){
   document.getElementById('modal-order-content').innerHTML=h.join('');
   document.getElementById('modal-order').classList.add('open');
 }
-function padPickCust(i, val){
-  const v=String(val||'').trim();
-  const c=(STATE.customers||[]).find(function(x){ return (x.name+(x.area?' — '+x.area:''))===v || x.name===v; });
+function padPickCustId(i, id){
   const r=PAD_REVIEW[i]; if(!r) return;
-  r.cust=c||null;
+  const c=padActiveCusts().find(function(x){ return x.id===id; }) || null;
+  r.cust=c;
   const date=padLoad().date||TODAY_KEY;
   r.existing = c ? (STATE.orders||[]).find(function(o){ return o.customerId===c.id && (o.date||TODAY_KEY)===date && o.status!=='cancelled'; }) : null;
   const allOk=r.b.items.length>0 && r.b.items.every(function(x){ return x.status==='ok'; });
   r.tick = !!c && allOk && !r.savedId && !r.existing;
   padRenderReview(date);
+}
+function padUnpick(i){ const r=PAD_REVIEW[i]; if(!r) return; r.cust=null; r.tick=false; padRenderReview(padLoad().date||TODAY_KEY); }
+function padSearch(i, q){
+  const box=document.getElementById('padr-res-'+i); if(!box) return;
+  q=String(q||'').trim();
+  if(q.length<2){ box.innerHTML=''; return; }
+  const qn=padNorm(q);
+  let res=padActiveCusts().filter(function(c){ return padNorm(c.name+' '+(c.area||'')+' '+waShortName(c)).indexOf(qn)>=0; }).slice(0,6);
+  if(res.length<6){ padRank(q,6).forEach(function(x){ if(res.length<6 && res.indexOf(x.c)<0) res.push(x.c); }); }
+  box.innerHTML = res.length ? res.map(function(c){
+      return '<button class="btn btn-secondary btn-sm" style="display:block;width:100%;text-align:left;margin:3px 0;padding:7px 10px;" onclick="padPickCustId('+i+',\''+_padEsc(c.id)+'\')">'+_padEsc(c.name+(c.area?' — '+c.area:''))+'</button>'; }).join('')
+    : '<div style="font-size:11px;color:var(--muted);">No client found — add the client first in Customers.</div>';
+}
+/* kept for older calls */
+function padPickCust(i, val){
+  const v=String(val||'').trim();
+  const c=padActiveCusts().find(function(x){ return (x.name+(x.area?' — '+x.area:''))===v || x.name===v; });
+  if(c) padPickCustId(i, c.id);
 }
 function _padFillCart(r){
   STATE.cart={};
@@ -15314,7 +15401,7 @@ function padLearnName(custId, custText){
 async function padSaveTicked(){
   const p=padLoad(); const date=p.date||TODAY_KEY;
   const todo=PAD_REVIEW.filter(function(r,i){ const el=document.getElementById('padr-tick-'+i); return el && el.checked && r.cust; });
-  if(!todo.length){ showToast('Tick at least one order'); return; }
+  if(!todo.length){ showToast(PAD_REVIEW.some(function(r){ return !r.cust; }) ? 'Choose the client first, then tick the order' : 'Tick at least one order'); return; }
   const btn=document.getElementById('padr-save'); if(btn){ btn.disabled=true; btn.textContent='Saving…'; }
   closeModal('modal-order');
   let saved=0, skipped=0;
