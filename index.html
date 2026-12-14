@@ -283,7 +283,7 @@ body.gf-panel-open #app{ visibility:hidden; }
     <div class="top-bar-left">
       <span class="logo">🐄 GF</span>
       <span class="role-badge" id="role-badge">SALES</span>
-      <span style="font-size:9px;color:var(--muted);margin-left:4px;cursor:pointer;text-decoration:underline dotted;" id="build-stamp" onclick="checkForAppUpdate(false)" title="Updates itself automatically — tap to check now">v235</span>
+      <span style="font-size:9px;color:var(--muted);margin-left:4px;cursor:pointer;text-decoration:underline dotted;" id="build-stamp" onclick="checkForAppUpdate(false)" title="Updates itself automatically — tap to check now">v236</span>
     </div>
     <div style="display:flex;align-items:center;gap:8px;">
       <!-- v196: this used to be a single button showing the language you would
@@ -1614,7 +1614,7 @@ body.gf-panel-open #app{ visibility:hidden; }
 const PRODUCTS = [
   {id:'paneer', name:'Med Fat Paneer',      unit:'kg',   stdRate:260, emoji:'🧀', hsn:'0406', gstRate:0},
   {id:'pl',     name:'Med Fat Paneer Ladi', unit:'ladi', stdRate:260, emoji:'🧱', isLaadi:true, rateFromPaneer:true, rateFrom:'paneer', hsn:'0406', gstRate:0},
-  {id:'mp',     name:'Malai Paneer',  unit:'pack',   stdRate:280, emoji:'🧀', altUnit:'pack', altRate:70, hsn:'0406', gstRate:0},
+  {id:'mp',     name:'Malai Paneer',  unit:'kg',     stdRate:280, emoji:'🧀', altUnit:'pack', packKg:0.2, hsn:'0406', gstRate:0},   // v236: rates are per kg; a pack is 200 g
   {id:'lp',     name:'Low Fat Paneer',      unit:'kg',   stdRate:240, emoji:'🥗', hsn:'0406', gstRate:0},
   {id:'lpl',    name:'Low Fat Paneer Ladi', unit:'ladi', stdRate:240, emoji:'🧱', isLaadi:true, rateFromPaneer:true, rateFrom:'lp', hsn:'0406', gstRate:0},
   {id:'lc',     name:'Lite Curd',     unit:'jar',  stdRate:270, emoji:'🥛', altUnit:'kg', altRate:60, jarToKg:1, hsn:'0406', gstRate:0},
@@ -4742,7 +4742,15 @@ function getRate(pid) {
       return p?.stdRate || 270;
     }
   }
-  // Generic alternate-unit pricing (e.g. Shrikhand/Amrakhand "5kg bag", Malai Paneer "pack").
+  // v236: Malai Paneer — the client's rate is per kg; a 200 g pack costs kg rate x 0.2
+  // unless the client has its own pack rate (pricing.mp_alt).
+  { const _mp = PRODUCTS.find(function(x){return x.id===pid;});
+    if(_mp && _mp.packKg){
+      const _r = mpRates(c, _mp);
+      const _cu = (STATE.cart[pid] && STATE.cart[pid].unit) || _mp.unit;
+      return _cu === _mp.altUnit ? _r.pack : _r.kg;
+    } }
+  // Generic alternate-unit pricing (e.g. Shrikhand/Amrakhand "5kg bag").
   // When the cart line is switched to the product's altUnit, use its altRate.
   var _ap = PRODUCTS.find(function(x){return x.id===pid;});
   if(_ap && _ap.altUnit && STATE.cart[pid] && STATE.cart[pid].unit === _ap.altUnit){
@@ -4751,6 +4759,32 @@ function getRate(pid) {
   }
   if(c?.pricing?.[pid]) return c.pricing[pid];
   return PRODUCTS.find(p=>p.id===pid)?.stdRate || 0;
+}
+
+/* v236: totals key — the product name, plus the unit when a line is sold in
+   the product's second unit, so 10 packs and 5 kg are never added together */
+function _unitKey(item){
+  const n=String(item.name||'Unknown'), u=String(item.unit||'');
+  const p=PRODUCTS.find(function(x){ return x.name===n; });
+  return (p && p.altUnit && u && u===p.altUnit && u!==p.unit) ? n+' ('+u+')' : n;
+}
+/* v236: Malai Paneer kg and pack rates for a client.
+   pricing.mp is the kg rate. Some clients were given a pack price in that box
+   while the app showed it as "/pack" (anything up to ₹150 cannot be a kg rate
+   for malai paneer), so such a value is read as the pack price. */
+function mpRates(c, p){
+  p = p || PRODUCTS.find(function(x){return x.id==='mp';});
+  const pk = p.packKg || 0.2;
+  const pr = (c && c.pricing) || {};
+  const v  = parseFloat(pr[p.id]) || 0;
+  const alt= parseFloat(pr[p.id+'_alt']) || 0;
+  let kg, pack;
+  if(v > 150){ kg = v; }
+  else if(v > 0){ kg = Math.round(v/pk); pack = v; }
+  else { kg = parseFloat(p.stdRate) || 0; }
+  if(alt > 0) pack = alt;
+  if(!(pack > 0)) pack = Math.round(kg*pk*100)/100;
+  return {kg:kg, pack:pack, packKg:pk};
 }
 
 function renderProductList() {
@@ -4867,7 +4901,7 @@ function renderProductList() {
               +'<input type="number" id="rate-'+p.id+'" value="'+curRate+'" min="0" step="1"'
                 +' oninput="setCartRate(\''+p.id+'\',this.value)"'
                 +' style="width:64px;text-align:right;font-size:13px;font-weight:600;color:var(--amber);background:var(--cream);border:1.5px solid var(--amber);border-radius:8px;padding:4px 6px;">'
-              +'<span style="font-size:11px;color:var(--muted);">/'+curUnit+'</span>'
+              +'<span style="font-size:11px;color:var(--muted);">/'+curUnit+(p.packKg&&curUnit===p.altUnit?' ('+Math.round(p.packKg*1000)+' g)':'')+'</span>'
             +'</div>'
           +'</div>'
         +'</div>'
@@ -5215,7 +5249,8 @@ function _submitOrderInner(_release) {
     const isLaadi = p.isLaadi||false;
     const rate = isLaadi ? (v.rate || getRate(pid)) : v.rate; // v147: typed laadi rate wins, else base paneer rate
     const estKg = isLaadi ? (v.estKg||0) : 0;
-    return {product:pid,name:p.name,qty:v.qty,rate:rate,unit:isLaadi?'ladi':p.unit,
+    return {product:pid,name:p.name,qty:v.qty,rate:rate,unit:isLaadi?'ladi':(v.unit||p.unit),   // v236: the line's own unit (pack / kg)
+            
             amount:isLaadi?(estKg*rate):v.qty*rate,
             weightPending:isLaadi?true:undefined,
             estKg:isLaadi?estKg:undefined,
@@ -5360,6 +5395,17 @@ function saveCustomerRates(customer, cart) {
     if(!v || v.qty <= 0) return;
     const usedRate = parseFloat(v.rate);
     if(!usedRate || usedRate <= 0) return;
+    /* v236: a line sold in the product's second unit (Malai Paneer pack, Lite
+       Curd kg, Shrikhand bag) keeps its rate in its own box, so it never
+       overwrites the main rate (a ₹64 pack price was replacing a ₹320/kg rate). */
+    const _pu = PRODUCTS.find(x=>x.id===pid);
+    if(_pu && _pu.altUnit && v.unit && v.unit === _pu.altUnit && v.unit !== _pu.unit){
+      const _key = pid==='lc' ? 'lc_kg' : pid+'_alt';
+      let _was = parseFloat(customer.pricing[_key])||0;
+      if(_pu.packKg){ _was = mpRates(customer,_pu).pack; }
+      if(Math.abs(_was-usedRate) >= 0.01){ customer.pricing[_key] = usedRate; changed = true; }
+      return;
+    }
     // Compare with what was stored — save if different
     const storedRate = customer.pricing[pid];
     if(storedRate !== usedRate) {
@@ -9199,9 +9245,10 @@ function buildWAMessage(orders, dateStr) {
         if(item.name==='Chaas 1 Litre') unitLabel='1L btl';
         if(item.name==='Chaas 500ml')   unitLabel='500ml btl';
         lines.push('   📦 *' + item.name + '*  →  ' + qtyDisplay + ' ' + unitLabel + '  =  *₹' + amt.toLocaleString('en-IN') + '*');
-        if(!prodTotals[item.name]) prodTotals[item.name]={qty:0,unit:unitLabel,amt:0,isLaadi:false,ladis:0,weightKg:0};
-        prodTotals[item.name].qty += qty;
-        prodTotals[item.name].amt += amt;
+        const _tk = _unitKey(item);   // v236: Malai Paneer kg and packs are counted separately
+        if(!prodTotals[_tk]) prodTotals[_tk]={qty:0,unit:unitLabel,amt:0,isLaadi:false,ladis:0,weightKg:0};
+        prodTotals[_tk].qty += qty;
+        prodTotals[_tk].amt += amt;
       }
     });
 
@@ -9380,7 +9427,7 @@ function openManageCustomer(id) {
     return `<div style="display:flex;align-items:center;gap:6px;margin-bottom:8px;">
       <span style="font-size:13px;flex:1;min-width:0;">${p.emoji} ${p.name}
         <span style="display:block;font-size:10px;color:${cur!==''?'var(--amber)':'var(--muted)'};">
-          ${cur!==''?'★ now ₹'+eff:'standard ₹'+p.stdRate}/${p.unit}</span></span>
+          ${cur!==''?'★ now ₹'+eff:'standard ₹'+p.stdRate}/${p.unit}${p.packKg?' · 1 pack ('+Math.round(p.packKg*1000)+' g) = ₹'+mpRates(c,p).pack:''}</span></span>
       <input type="number" id="mcr-${p.id}" value="${cur}" placeholder="₹${p.stdRate} (std)"
         step="1" min="0" data-std="${p.stdRate}"
         style="width:84px;background:var(--cream);border:1.5px solid var(--border);border-radius:8px;padding:6px 8px;font-family:'DM Sans',sans-serif;font-size:13px;text-align:right;">
@@ -9584,6 +9631,9 @@ function saveManageCustomer() {
     const v=parseFloat(document.getElementById('mcr-'+p.id)?.value);
     if(!isNaN(v)&&v>0) pricing[p.id]=v;
   });
+  /* v236: keep second-unit rates (Malai Paneer pack, Lite Curd kg, bags) that
+     this screen does not show, so editing a client does not wipe them */
+  Object.keys(c.pricing||{}).forEach(function(k){ if(/(_alt|_kg)$/.test(k) && pricing[k]==null) pricing[k]=c.pricing[k]; });
 
   const newBal = parseFloat(document.getElementById('mc-balance').value)||0;
   const _oldName = c.name;                                   // v176
@@ -11149,12 +11199,13 @@ async function generateGSTReport(format) {
     (o.items||[]).forEach(item => {
       const amt = parseFloat(item.amount)||0;
       const pname = item.name||'Unknown';
-      if(!byProduct[pname]) {
+      const _bk = _unitKey(item);   // v236: a second unit (Malai Paneer pack, curd kg) gets its own row
+      if(!byProduct[_bk]) {
         const gst = getProductGST(pname);
-        byProduct[pname] = {qty:0, amt:0, unit: item.unit||'', hsn: gst.hsn, gstRate: gst.gstRate};
+        byProduct[_bk] = {qty:0, amt:0, unit: item.unit||'', hsn: gst.hsn, gstRate: gst.gstRate};
       }
-      byProduct[pname].qty += parseFloat(item.qty)||0;
-      byProduct[pname].amt += amt;
+      byProduct[_bk].qty += parseFloat(item.qty)||0;
+      byProduct[_bk].amt += amt;
     });
     byParty[party].orders++;
   });
@@ -15173,7 +15224,7 @@ function padItem(line){
   const has=function(re){ return re.test(rest); };
   const ladi = unit==='ladi' || has(/\bla+di\b/);
   let pid=null, check='';
-  if(has(/malai/)) { pid='mp'; if(unit && unit!=='pack') check='Malai Paneer is sold by the pack in the app — check the quantity'; }
+  if(has(/malai|\bmp\b/)) pid='mp';   // v236: "mp" = Malai Paneer
   else if(has(/\blow ?fat\b|\blf\b|\blfp\b/)) pid= ladi?'lpl':'lp';
   else if(has(/pa+ne+r|panir/)) pid= ladi?'pl':'paneer';
   else if(ladi && !rest) pid='pl';
@@ -15191,7 +15242,12 @@ function padItem(line){
   if(!pid) return r;
   const p=PRODUCTS.find(function(x){ return x.id===pid; });
   let cartUnit=p.unit;
-  if(p.isLaadi){ cartUnit='ladi'; if(unit && unit!=='ladi') check=check||'Ladi needs the number of ladis'; }
+  if(pid==='mp'){   // v236: kg / g → kg; pack, pkt, nos or a bare count → 200 g packs
+    if(unit==='kg') cartUnit='kg';
+    else if(!unit || unit==='pack' || unit==='no') cartUnit='pack';
+    else { cartUnit='pack'; check='Malai Paneer — packs or kg?'; }
+  }
+  else if(p.isLaadi){ cartUnit='ladi'; if(unit && unit!=='ladi') check=check||'Ladi needs the number of ladis'; }
   else if(pid==='lc'){ if(unit==='kg') cartUnit='kg'; else if(unit && unit!=='jar') check='Curd — jar or kg?'; }
   else if(/^(sl|ml|mixl)$/.test(pid)){ if(unit==='case') qty=qty*LASSI_CASE; else if(unit && unit!=='cup') check='Lassi — cups or cases?'; }
   else if(/^(ch|ch500)$/.test(pid)){ if(unit==='case') check='How many bottles in a case of chaas?'; }
