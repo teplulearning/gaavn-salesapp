@@ -192,6 +192,103 @@ body.gf-panel-open #app{ visibility:hidden; }
 </style>
 <!-- Load fonts async — app renders instantly with system fonts, custom fonts swap in -->
 <script>
+/* ═══ v237 — STORAGE FULL MUST NEVER LOSE AN ORDER ═══════════════════════
+   A browser gives this site about 5 MB. When it was full, saveOrders() threw
+   in the middle of Submit: the order showed on screen, was not stored, and
+   was never sent. It was gone the next time the app opened.
+   Now every localStorage write from the app passes through here:
+     1. write normally — nothing changes on a device that has room;
+     2. if storage is full, remove the OLDEST day copies the cloud already has,
+        then write again;
+     3. if there is still no room, keep the value in memory, carry on (so the
+        order still goes to Firebase) and show a red bar until it is safe.
+   A day copy is removed only if it is older than GF_KEEP_DAYS (the oldest day
+   the live Firebase window can reach, so dues never depend on it) and every
+   order in it is confirmed: not local-only, marked synced, not in the outbox. */
+var GF_KEEP_DAYS=150;
+var GFStore=(function(){
+  var SP=Storage.prototype, sSet=SP.setItem, sGet=SP.getItem, sRem=SP.removeItem, LS=null;
+  try{ LS=window.localStorage; }catch(e){}
+  var mem=Object.create(null), memN=0, making=false, trimmed=null, lastFull=0;
+  var DAY=/^gf_orders_(\d{4}-\d{2}-\d{2})$/;
+  function full(e){ return !!e && (e.name==='QuotaExceededError' || e.name==='NS_ERROR_DOM_QUOTA_REACHED' || e.code===22 || e.code===1014); }
+  function used(){ var n=0; try{ for(var i=0;i<LS.length;i++){ var k=LS.key(i); n+=k.length+(sGet.call(LS,k)||'').length; } }catch(e){} return n; }
+  function cutoff(){ var d=new Date(); d.setDate(d.getDate()-GF_KEEP_DAYS);
+    return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+  function trimmedSet(){ if(!trimmed){ trimmed={}; try{ (JSON.parse(sGet.call(LS,'gf_trimmed_days')||'[]')||[]).forEach(function(d){ trimmed[d]=1; }); }catch(e){} } return trimmed; }
+  function waitingIds(){ var o={}; try{ (JSON.parse(api.get('gf_outbox')||'[]')||[]).forEach(function(x){ if(x&&x.obj&&x.obj.id) o[String(x.obj.id)]=1; }); }catch(e){ return null; } return o; }
+  // frees at least `need` characters if it safely can; returns how much it freed
+  function makeRoom(need){
+    if(!LS || making) return 0; making=true;
+    var freed=0, cut=cutoff(), days=[], T=trimmedSet(), wait=waitingIds();
+    try{
+      if(!wait) return 0;                                  // cannot read the outbox: remove nothing
+      for(var i=0;i<LS.length;i++){ var m=DAY.exec(LS.key(i)||''); if(m && m[1]<cut) days.push(m[1]); }
+      days.sort();
+      for(var j=0;j<days.length && freed<need;j++){
+        var k='gf_orders_'+days[j], raw=sGet.call(LS,k)||'', arr=null;
+        try{ arr=JSON.parse(raw); }catch(e){}
+        if(!Array.isArray(arr)) continue;                  // unreadable: leave it alone
+        var safe=arr.every(function(o){ return o && o.id && o._localOnly!==true && o.synced===true && !wait[String(o.id)]; });
+        if(!safe) continue;
+        sRem.call(LS,k); freed+=k.length+raw.length; if(arr.length) T[days[j]]=1;
+      }
+      if(freed) try{ sSet.call(LS,'gf_trimmed_days',JSON.stringify(Object.keys(T).sort())); }catch(e){}
+    } finally { making=false; }
+    return freed;
+  }
+  function keepInMemory(k,v){ if(!(k in mem)) memN++; mem[k]=v; lastFull=Date.now(); setTimeout(bar,0); }
+  function forget(k){ if(memN && (k in mem)){ delete mem[k]; memN--; if(!memN) setTimeout(bar,0); } }
+  // orders or outbox entries that exist nowhere but in this open page
+  function unsafe(){
+    if(!memN) return 0; var ids={};
+    Object.keys(mem).forEach(function(k){ var a=null; try{ a=JSON.parse(mem[k]); }catch(e){}
+      if(!Array.isArray(a)) return;
+      if(DAY.test(k)) a.forEach(function(o){ if(o&&o._localOnly===true) ids[String(o.id)]=1; });
+      if(k==='gf_outbox') a.forEach(function(x){ if(x) ids[String((x.obj&&x.obj.id)||x.key)]=1; }); });
+    return Object.keys(ids).length;
+  }
+  function bar(){
+    var el=document.getElementById('gf-full-bar');
+    if(!memN){ if(el) el.remove(); return; }
+    if(!document.body) return;
+    if(!el){ el=document.createElement('div'); el.id='gf-full-bar'; el.setAttribute('role','alert');
+      el.style.cssText='position:fixed;left:0;right:0;bottom:0;z-index:100000;color:#fff;padding:12px 14px;font-size:14px;line-height:1.45;font-weight:700;box-shadow:0 -2px 12px rgba(0,0,0,.3);'; document.body.appendChild(el); }
+    var n=unsafe(); el.style.background=n?'#B3261E':'#8A5A00';
+    el.textContent=n ? ('⛔ Storage is full. '+n+' entry(ies) are NOT saved on this device yet. Do not close the app. Keep the internet on until this bar changes.')
+                     : '⚠ Storage is full on this device. New entries go to the cloud but cannot be kept here. Tell the owner.';
+  }
+  function retry(){ if(!memN) return; Object.keys(mem).forEach(function(k){ var v=mem[k];
+      try{ sSet.call(LS,k,v); forget(k); }catch(e){ if(full(e)){ makeRoom((k.length+v.length)*2); try{ sSet.call(LS,k,v); forget(k); }catch(e2){} } } }); bar(); }
+  var api={
+    get:function(k){ return (memN && (k in mem)) ? mem[k] : sGet.call(LS,k); },
+    used:used, makeRoom:makeRoom, retry:retry, unsafe:unsafe,
+    inMemory:function(){ return memN; },
+    wasTrimmed:function(d){ return !!trimmedSet()[d]; },
+    trimmedDays:function(){ return Object.keys(trimmedSet()).length; },
+    // once per start: keep some space free, so a busy day never meets a full device
+    tidy:function(){ var u=used(); return u>4000000 ? makeRoom(u-3500000) : 0; }
+  };
+  if(!LS) return api;
+  SP.setItem=function(k,v){
+    if(this!==LS) return sSet.call(this,k,v);
+    k=String(k); v=String(v);
+    try{ sSet.call(LS,k,v); forget(k); return; }
+    catch(e){
+      if(!full(e)) throw e;
+      makeRoom(Math.max((k.length+v.length)*2, 400000));
+      try{ sSet.call(LS,k,v); forget(k); return; }
+      catch(e2){ if(k.indexOf('gf_')!==0) throw e2; keepInMemory(k,v); }
+    }
+  };
+  SP.getItem=function(k){ return (memN && this===LS && (String(k) in mem)) ? mem[String(k)] : sGet.call(this,k); };
+  SP.removeItem=function(k){ if(this===LS) forget(String(k)); return sRem.call(this,k); };
+  setInterval(retry,20000); setInterval(function(){ if(memN) bar(); },2000);
+  window.addEventListener('beforeunload',function(e){ if(unsafe()){ e.preventDefault(); e.returnValue=''; } });
+  return api;
+})();
+</script>
+<script>
 (function(){
   // Inject the Google Fonts stylesheet non-blocking
   var l=document.createElement('link');
@@ -283,7 +380,7 @@ body.gf-panel-open #app{ visibility:hidden; }
     <div class="top-bar-left">
       <span class="logo">🐄 GF</span>
       <span class="role-badge" id="role-badge">SALES</span>
-      <span style="font-size:9px;color:var(--muted);margin-left:4px;cursor:pointer;text-decoration:underline dotted;" id="build-stamp" onclick="checkForAppUpdate(false)" title="Updates itself automatically — tap to check now">v236</span>
+      <span style="font-size:9px;color:var(--muted);margin-left:4px;cursor:pointer;text-decoration:underline dotted;" id="build-stamp" onclick="checkForAppUpdate(false)" title="Updates itself automatically — tap to check now">v237</span>
     </div>
     <div style="display:flex;align-items:center;gap:8px;">
       <!-- v196: this used to be a single button showing the language you would
@@ -361,7 +458,7 @@ body.gf-panel-open #app{ visibility:hidden; }
           <input type="date" id="pad-date" onchange="padSetDate(this.value)" style="background:var(--cream);border:1.5px solid var(--border);border-radius:8px;padding:4px 8px;font-size:12px;font-weight:600;">
         </div>
         <textarea id="pad-text" oninput="padInput()" onblur="padFlush()" rows="12" spellcheck="false"
-          placeholder="Write orders here the way you write them on WhatsApp, e.g.&#10;&#10;1jar curd&#10;Bhairavnath Hotel Bhiwadi&#10;&#10;4jar curd&#10;4kg paneer&#10;1case SL&#10;Nisarg Hotel Shindewadi"
+          placeholder="Write orders here the way you write them on WhatsApp, e.g.&#10;&#10;1jar curd&#10;Sample Hotel Bhiwadi&#10;&#10;4jar curd&#10;4kg paneer&#10;1case SL&#10;Sample Cafe Shindewadi"
           style="width:100%;background:#FFFFF4;border:1.5px solid var(--border);border-radius:10px;padding:10px;font-family:'DM Sans',sans-serif;font-size:14px;line-height:1.5;color:var(--ink);resize:vertical;"></textarea>
         <div id="pad-status" style="font-size:11px;color:var(--muted);margin:4px 0 8px;"></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -2330,9 +2427,9 @@ function fsWriteOk(){ FS_WRITES.ok++; }
    On 10 September the sales person opened the app and began entering at
    11:41:25. Firebase became ready at about 11:42:15. Three orders were typed
    in that gap:
-       ORD20678202  Misal Katta Bhivadi      Rs 300
-       ORD20695295  DATTA CORNER NARYANPUR   Rs 570
-       ORD20712036  Surya Hotel Chetan       Rs 300
+       ORD20678202  (customer 1)             Rs 300
+       ORD20695295  (customer 2)             Rs 570
+       ORD20712036  (customer 3)             Rs 300
    Every order from 11:42:15 onward reached Firebase within one second. Those
    three never reached it at all. The Google Sheet needs no sign-in, so it
    accepted all eleven — which is why the Sheet was right and the app was
@@ -3937,6 +4034,10 @@ function saveOrders() {
   });
 
   Object.entries(byDate).forEach(([date, orders]) => {
+    /* v237: a day removed to make room stays removed — unless it now holds an
+       order the cloud has not confirmed. */
+    if(GFStore.wasTrimmed(date) && localStorage.getItem(LS_PREFIX+date)===null
+       && orders.every(o => o && o._localOnly!==true && o.synced===true)) return;
     localStorage.setItem(LS_PREFIX + date, JSON.stringify(orders));
     if(date === TODAY_KEY) {
       localStorage.setItem(LS_ORDERS, JSON.stringify(orders));
@@ -7810,8 +7911,8 @@ async function applyImportConfirmed(){
 function downloadTemplate() {
   const prodHeaders=PRODUCTS.map(p=>p.name+' Rate (₹/'+p.unit+')');
   const headers=['Customer Name','Category','Phone','Area / Route','Opening Balance (₹)',...prodHeaders].join(',');
-  const ex1=['Hotel Ramkrishna Khedshivapur','HORECA','9876543210','Khedshivapur','0','260','270','650','','234','','22','23','23',''].join(',');
-  const ex2=['Omkar Konde Nasrapur','Distributor -Retail','9765432109','Nasrapur','0','230','','','','','','','','',''].join(',');
+  const ex1=['Sample Hotel','HORECA','9876543210','Khedshivapur','0','260','270','650','','234','','22','23','23',''].join(',');
+  const ex2=['Sample Distributor','Distributor -Retail','9765432109','Nasrapur','0','230','','','','','','','','',''].join(',');
   const csv=[headers,ex1,ex2].join('\n');
   const a=document.createElement('a');
   a.href='data:text/csv;charset=utf-8,\uFEFF'+encodeURIComponent(csv);
@@ -11405,7 +11506,7 @@ function renderHistory() {
       ⚠ ${mismatchN} order(s) where the item lines add up to ₹${Math.round(Math.abs(mismatchAmt)).toLocaleString('en-IN')} ${mismatchAmt>0?'more':'less'} than the order total — open those orders and check.
     </div>`:''}
     <div style="flex-basis:100%;font-size:10px;color:var(--muted);margin-top:2px;">
-      ☁ Auto-syncs with the Sheet when online${(function(){ try{ const t=parseInt(localStorage.getItem('gf_hist_autosync_ts'),10)||0; return t?(' · last sync '+new Date(t).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})):''; }catch(e){ return ''; } })()} — tap <b>Sheet → Load ALL Months</b> to force a full reload.
+      ☁ Auto-syncs with the Sheet when online${(function(){ try{ const t=parseInt(localStorage.getItem('gf_hist_autosync_ts'),10)||0; return t?(' · last sync '+new Date(t).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'})):''; }catch(e){ return ''; } })()} — tap <b>Sheet → Load ALL Months</b> to force a full reload.${GFStore.trimmedDays()?(' '+GFStore.trimmedDays()+' older day(s) were removed from this device to make space; the orders are safe in the cloud.'):''}
     </div>
   `;
 
@@ -12859,9 +12960,9 @@ function openPaymentUpload() {
 
 function downloadPaymentTemplate() {
   const csv = `Date,Customer Name,Amount,Mode,Reference,Notes,Opening Balance
-${TODAY_KEY},MANKAR DOSA JEJURI,1000,cash,,Monthly payment,
-${TODAY_KEY},NIBM DORABJEES,500,phonepay,UTR123456,,
-15/04/2026,Misal katta\,bhiwadi,2000,neft,REF789,Old dues payment,
+${TODAY_KEY},SAMPLE HOTEL ONE,1000,cash,,Monthly payment,
+${TODAY_KEY},SAMPLE STORE TWO,500,phonepay,UTR123456,,
+15/04/2026,Sample Cafe\,Area,2000,neft,REF789,Old dues payment,
 ,,,,,,,"Opening balance for new customer"
 `;
   const blob = new Blob([csv], {type:'text/csv'});
@@ -12908,7 +13009,7 @@ function handlePaymentUpload(input) {
       no way to remove a wrong or duplicate payment at all.
    4. A customer was matched by "first name that contains / is contained in",
       so a short name earlier in the list could capture someone else's payment.
-   5. A name with a comma ("Hotel Ramkrishna, Khedshivapur") broke the file.
+   5. A name with a comma ("Sample Hotel, Area") broke the file.
 
    v220:
    • import → Firebase AND Sheet, each Sheet write confirmed, progress shown
@@ -14244,6 +14345,7 @@ setTimeout(function(){ try{ updateOnlineIndicator(); autoSyncPending(true); }cat
    immediately and costs nothing, so the two buttons can go. */
 setInterval(function(){ try{ autoSyncPending(true); }catch(e){} }, 3*60*1000);
 setTimeout(function(){ try{ autoSyncHistory(false); }catch(e){} }, 5000);       // v149: pull on startup
+setTimeout(function(){ try{ GFStore.tidy(); }catch(e){} }, 20000);               // v237: keep space free
 setTimeout(function(){ try{ pullDeletedOrders(false); }catch(e){} }, 7000);      // v161: learn deletions made elsewhere
 setInterval(function(){ try{ pullDeletedOrders(false); }catch(e){} }, 10*60*1000);
 setTimeout(function(){ try{ flushDirtyBalances(); }catch(e){} }, 6000);          // v149.1: push un-synced balance changes
@@ -14964,11 +15066,11 @@ function retRemindLine(custId, lang){
       each client and product, shows what it understood, and saves the orders.
       Nothing is typed twice.
    2. TEAM FORMAT for the WhatsApp list: short client names the delivery boys
-      know ("Bhairavnath Hotel Bhiwadi") and short product words ("1jar curd",
+      know ("Sample Hotel Bhiwadi") and short product words ("1jar curd",
       "1case SL"), no prices — like Megha's own message. The old full format
       (with ₹) is one tap away.
    3. SHORT NAMES are learnt from the pad: when Megha saves a block written as
-      "Nisarg Hotel Shindewadi", that becomes the client's short name on every
+      "Sample Cafe Shindewadi", that becomes the client's short name on every
       phone (Firebase config/app.waNames; kept on the phone if Firebase refuses).
    ═══════════════════════════════════════════════════════════════════ */
 const LS_PAD='gf_order_pad_v1', LS_WA_NAMES='gf_wa_names', LS_WA_FMT='gf_wa_fmt';
@@ -15284,7 +15386,7 @@ function _padSim0(a,b){
 function _padTokEq(a,b){ return _padSim(a,b)>=0.99; }
 function padActiveCusts(){ return (STATE.customers||[]).filter(function(c){ return c && c.id && String(c.name||'').indexOf('⛔')!==0 && !c.deleted; }); }
 /* words that many clients share (Saswad, Jejuri, Hotel…) count for less than a
-   client's own name, so "Radhe Krishna Hotel Saswad" picks Radhe Krishna, not
+   client's own name, so "Sample Hotel Saswad" picks Sample, not
    another Krishna in Saswad */
 let _padDF=null, _padDFn=-1;
 function _padWeight(w){
