@@ -1,4 +1,4 @@
-var CACHE = 'gf-sales-v232';
+var CACHE = 'gf-sales-v237';
 
 self.addEventListener('install', function(e) {
   e.waitUntil(
